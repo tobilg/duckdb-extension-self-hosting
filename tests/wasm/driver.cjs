@@ -1,7 +1,7 @@
 // Checks in headless Chrome that DuckDB-Wasm loads what the action signed, and only that.
 // node driver.cjs <page_port> <repository_port> <public_key> <other_public_key> <version_directory> <request_log>
 const fs = require('node:fs');
-const puppeteer = require('puppeteer-core');
+const {launch} = require('./browser.cjs');
 
 const [pagePort, repositoryPort, keyFile, otherKeyFile, versionDir, logFile] = process.argv.slice(2);
 const KEY = fs.readFileSync(keyFile, 'utf8').trim();
@@ -11,24 +11,14 @@ const OPT_IN = "SET allow_extension_repositories = 'allowed'";
 const STORE_FILES = 'opfs://home/.duckdb/extension_repositories/*.repo.json';
 const INET = "SELECT '127.0.0.1'::INET AS ip";
 const LOADED = "SELECT extension_name FROM duckdb_extensions() WHERE loaded AND install_mode = 'REPOSITORY' ORDER BY 1";
+// DuckDB 2.0.0 refuses every CREATE without the opt-in, later versions only allow a repository named by its host.
+const NEEDS_OPT_IN = /not enabled|does not allow adding arbitrary repositories/;
 const NOT_SIGNED = /signature is either missing or invalid/;
 // The home directory outside OPFS, which needs no registration step but doesn't persist.
 const IN_MEMORY = {homeDirectory: '/home/web_user'};
 
 const create = (name, route, key, ifNotExists) =>
     `CREATE EXTENSION REPOSITORY ${ifNotExists ? 'IF NOT EXISTS ' : ''}${name} WITH PREFIX '${REPOSITORY}/${route}' USING PUBLIC KEY '${key}'`;
-
-function findChrome() {
-    const candidates = [
-        process.env.CHROME_BIN,
-        '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-        '/usr/bin/google-chrome',
-        '/usr/bin/chromium',
-    ];
-    const found = candidates.find((candidate) => candidate && fs.existsSync(candidate));
-    if (!found) throw new Error('Chrome not found, set CHROME_BIN');
-    return found;
-}
 
 let failures = 0;
 let checks = 0;
@@ -44,11 +34,7 @@ function report(ok, title, detail) {
 const short = (value) => JSON.stringify(value).slice(0, 300);
 
 (async () => {
-    const browser = await puppeteer.launch({
-        headless: true,
-        executablePath: findChrome(),
-        args: ['--no-first-run', '--no-default-browser-check', ...(process.env.CI ? ['--no-sandbox'] : [])],
-    });
+    const browser = await launch();
 
     // Every scenario gets its own browser context, and with that its own OPFS.
     async function scenario(title, body) {
@@ -142,7 +128,7 @@ const short = (value) => JSON.stringify(value).slice(0, 300);
 
     await scenario('what must be rejected', async (t) => {
         await t.boot(IN_MEMORY);
-        await t.fails('CREATE needs the opt-in', create('my_repo', 'good', KEY), /not enabled/);
+        await t.fails('CREATE needs the opt-in', create('my_repo', 'good', KEY), NEEDS_OPT_IN);
         await t.ok('opt in', OPT_IN);
         await t.ok('pin the key', create('good_repo', 'good', KEY));
         await t.ok('pin a key that did not sign these builds', create('wrong_repo', 'good', OTHER_KEY));

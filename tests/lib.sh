@@ -118,9 +118,10 @@ set_footer_field() { # <file> <offset from end> <value>
 }
 
 # Downloads an extension from DuckDB's servers and unpacks it. Checks it against tests/fixtures.sha256, so that a change on
-# those servers fails here with a clear message, instead of looking like a bug in this project.
-fetch_fixture() { # <community or core> <version>/<platform>/<file name> <output file>
-	local source=$1 key=$2 output=$3 url expected actual
+# those servers fails here with a clear message, instead of looking like a bug in this project. With allow-unpinned, a
+# build that isn't listed there is taken as it comes: that is for a version that is only known when the test runs.
+fetch_fixture() { # <community or core> <version>/<platform>/<file name> <output file> [allow-unpinned]
+	local source=$1 key=$2 output=$3 unpinned=${4:-} url expected actual
 	case "$source" in
 	community) url="https://community-extensions.duckdb.org/$key" ;;
 	core) url="https://extensions.duckdb.org/$key" ;;
@@ -133,15 +134,20 @@ fetch_fixture() { # <community or core> <version>/<platform>/<file name> <output
 	*.duckdb_extension) url="$url.gz" ;;
 	esac
 	expected=$(awk -v key="$source/$key" '$2 == key { print $1 }' "$TESTS_ROOT/tests/fixtures.sha256")
-	if [ -z "$expected" ]; then
+	if [ -z "$expected" ] && [ "$unpinned" != allow-unpinned ]; then
 		echo "$source/$key is not in tests/fixtures.sha256" >&2
 		return 1
 	fi
 	mkdir -p "$(dirname "$output")"
-	curl -fsS --compressed --retry 3 -o "$output" "$url" || return 1
+	if ! curl -fsS --compressed --retry 3 -o "$output" "$url"; then
+		echo "could not download $url" >&2
+		return 1
+	fi
 	if gunzip -c "$output" >"$output.plain" 2>/dev/null; then mv "$output.plain" "$output"; else rm -f "$output.plain"; fi
 	actual=$(sha256_file "$output")
-	if [ "$actual" != "$expected" ]; then
+	if [ -z "$expected" ]; then
+		echo "note: $source/$key is not in tests/fixtures.sha256, using it unpinned (sha256 $actual)"
+	elif [ "$actual" != "$expected" ]; then
 		echo "$url changed upstream: expected $expected, got $actual. If that's expected, update tests/fixtures.sha256." >&2
 		return 1
 	fi
